@@ -2999,8 +2999,8 @@ body.rzm-open #scroll-area{overflow:hidden}
     <div class="home-card" onclick="switchTab('biblio')" style="border-color:rgba(162,89,255,.25)">
       <span class="home-card-emoji">&#x1F4DA;</span>
       <div class="home-card-name">Biblioth&egrave;que</div>
-      <div class="home-card-sub" id="home-lib-sub">130 exercices &middot; 8 groupes</div>
-      <span class="home-card-badge" id="home-lib-badge" style="background:rgba(162,89,255,.15);color:#A259FF">130 exercices</span>
+      <div class="home-card-sub" id="home-lib-sub">131 exercices &middot; 8 groupes</div>
+      <span class="home-card-badge" id="home-lib-badge" style="background:rgba(162,89,255,.15);color:#A259FF">131 exercices</span>
     </div>
 
     <div class="home-card" onclick="switchTab('nutri')" style="border-color:rgba(255,107,53,.25)">
@@ -3908,11 +3908,11 @@ body.rzm-open #scroll-area{overflow:hidden}
   <div class="lib-header">
     <div class="lib-tag">📚 Référence</div>
     <div class="lib-title">BIBLIO<span>THÈQUE</span></div>
-    <div class="lib-subtitle" id="lib-subtitle">130 exercices · 8 groupes musculaires</div>
+    <div class="lib-subtitle" id="lib-subtitle">131 exercices · 8 groupes musculaires</div>
   </div>
 
   <div class="lib-stats">
-    <div class="lib-stat"><div class="lib-stat-val" id="lib-stat-ex">130</div><div class="lib-stat-lbl">Exercices</div></div>
+    <div class="lib-stat"><div class="lib-stat-val" id="lib-stat-ex">131</div><div class="lib-stat-lbl">Exercices</div></div>
     <div class="lib-stat"><div class="lib-stat-val" id="lib-stat-gr">8</div><div class="lib-stat-lbl">Groupes</div></div>
     <div class="lib-stat"><div class="lib-stat-val" id="lib-stat-eq">8</div><div class="lib-stat-lbl">Équipements</div></div>
   </div>
@@ -5727,7 +5727,7 @@ function reloadWeightTracker(card, exName) {
   if (dateEl) dateEl.textContent = data && data.date ? data.date : 'Aucune séance';
 }
 
-function selectVariant(box, varName, situation, activeItem) {
+function selectVariant(box, varName, situation, activeItem, restoring) {
   const card    = box.closest('.card');
   if (!card) return;
   const nameEl  = card.querySelector('.ex-name');
@@ -5755,6 +5755,8 @@ function selectVariant(box, varName, situation, activeItem) {
   box.classList.remove('open');
   if (btn) btn.textContent = 'VARIANTES / ALTERNATIVES';
   if (document.getElementById('schema-modal').classList.contains('show')) openSchema(varName, box.dataset.origName || '');
+  if (restoring) return;
+  variantDaySet(box, varName);
   vibrate(20);
 }
 
@@ -5778,7 +5780,48 @@ function resetVariant(box) {
   box.querySelectorAll('.variante-item').forEach(i => i.classList.remove('var-active'));
   box.classList.remove('open');
   if (btn) btn.textContent = 'VARIANTES / ALTERNATIVES';
+  variantDaySet(box, '');
   try { navigator.vibrate && navigator.vibrate(10); } catch(e) {}
+}
+
+/* Variante choisie : gardée pour la journée, par profil (iOS peut fermer l'appli en pleine séance ;
+   sans ça, la version choisie, sa case cochée et ses charges disparaissaient au retour). */
+var VARIANT_DAY_KEY = 'variant-day-v1';
+function variantDayLoad() {
+  try {
+    var d = JSON.parse(localStorage.getItem(pKey(VARIANT_DAY_KEY)) || 'null');
+    return d && d.date === localDateKey(new Date()) && d.v ? d.v : {};
+  } catch(e) { return {}; }
+}
+function variantDaySet(box, varName) {
+  try {
+    var card = box.closest('.card');
+    if (!card || !card.dataset.group || !box.dataset.origName) return;
+    var k = card.dataset.group + '||' + box.dataset.origName, v = variantDayLoad();
+    if (varName) { if (v[k] === varName) return; v[k] = varName; }
+    else { if (!(k in v)) return; delete v[k]; }
+    localStorage.setItem(pKey(VARIANT_DAY_KEY), JSON.stringify({ date: localDateKey(new Date()), v: v }));
+  } catch(e) {}
+}
+function variantRestoreAll() {
+  var v = variantDayLoad();
+  if (!Object.keys(v).length) return;
+  document.querySelectorAll('.card .variantes-box').forEach(function(box) {
+    var card = box.closest('.card');
+    if (!card || !box.dataset.origName) return;
+    if (card.querySelector('.lib-replaced-badge')) return;   // remplacée depuis la bibliothèque : prioritaire
+    var want = v[(card.dataset.group || '') + '||' + box.dataset.origName];
+    if (!want) return;
+    var nameEl = card.querySelector('.ex-name');
+    if (nameEl && nameEl.textContent.trim() === want) return;
+    var item = Array.prototype.find.call(box.querySelectorAll('.variante-item'), function(it) {
+      var st = it.querySelector('strong');
+      return it.textContent.replace(st ? st.textContent : '', '').trim() === want;
+    });
+    if (!item) return;
+    var strong = item.querySelector('strong');
+    selectVariant(box, want, strong ? strong.textContent.replace(/:/g, '').trim() : '', item, true);
+  });
 }
 
 
@@ -8367,6 +8410,8 @@ function updateLibCounts() {
   } catch (e) {}
 }
 
+try { updateLibCounts(); } catch (e) {}   // dès le démarrage (carte Bibliothèque de l'accueil)
+
 function renderLibPills() {
   var wrap = document.getElementById('lib-pills');
   updateLibCounts();
@@ -9259,6 +9304,7 @@ document.querySelectorAll('.card').forEach(card => {
 if (typeof replaceRestoreAll === 'function') {
   ['jambes','back','bras'].forEach(function(g){ replaceRestoreAll(g); });
 }
+try { variantRestoreAll(); } catch(e) {}
 
 
 // Swipe navigation
@@ -11509,11 +11555,6 @@ function loginSuccess(profileId) {
   renderWeightCard();
   updateHomeNotesCount();
   updateHomeRecordsCount();
-  checksReset();
-  checksRestore();
-  ['jambes','back','bras'].forEach(function(g){
-    if (typeof updateNavBadge === 'function') updateNavBadge(g);
-  });
   try { sessionChronoRestore(); } catch(e) {}
   try { restTimerResume(); } catch(e) {}
 
@@ -11524,6 +11565,12 @@ function loginSuccess(profileId) {
       replaceRestoreAll(g);
     });
   }
+  try { variantRestoreAll(); } catch(e) {}
+  checksReset();
+  checksRestore();
+  ['jambes','back','bras'].forEach(function(g){
+    if (typeof updateNavBadge === 'function') updateNavBadge(g);
+  });
   try { if (typeof pgRefreshBars === 'function') pgRefreshBars(); } catch(e) {}
 }
 
@@ -13602,7 +13649,9 @@ function pgEnhance(newCards) {
 }
 function pgRecount() {
   try {
-    initCounts(); checksReset(); checksRestore();
+    initCounts();
+    try { variantRestoreAll(); } catch (e) {}
+    checksReset(); checksRestore();
     PG_GROUPS.forEach(function(x) { updateProgress(x); updateNavBadge(x); });
   } catch (e) {}
 }
@@ -13969,6 +14018,8 @@ function pgOnTab(tab) {
    • L'abonnement est enregistré dans Supabase (push_subscribe) ; l'envoi est fait par
      la fonction « push-notify » appelée juste après l'envoi d'un message (rzpNotify).
    • La réception est gérée par le service worker (sw.js : push + notificationclick).
+   • Garde-fou : à chaque ouverture / retour dans l'app, le téléphone est revérifié et réabonné
+     tout seul si iOS a annulé l'abonnement (sinon bandeau « Réactiver » en 1 appui).
 ═════════════════════════════════════════════════════════════ */
 var RZP_VAPID = 'BHgNPuhRtQ8HiNy99ivAgkBxMR8ibguu_w_Twj6PTr-Hr2sqKGXXZ7mwxAUjk9ucYoAzPZs2YFrhc_p30bUq7Ow';  // clé PUBLIQUE (la privée reste dans Supabase)
 var RZP_FN    = 'smooth-worker';   // nom de la fonction Supabase (Edge Functions)
@@ -14091,15 +14142,17 @@ function rzpRegister(sub) {
   return RZ.sb.rpc('push_subscribe', { e: sub.endpoint, k: k, a: a, ua: navigator.userAgent || '' }).then(function(res) {
     if (res.error) throw res.error;
     RZP.synced = (RZ.session && RZ.session.user && RZ.session.user.id) || '';
+    rzpLocal(RZP_EP_KEY, sub.endpoint);
   });
 }
 function rzpEnable() {
   if (RZP.busy) return;
   if (!RZ.session || !RZ.sb || !rzpSupported()) { rzpRefresh(); return; }
   RZP.busy = true; rzpSay('', true); rzpRefresh();
+  rzpLocal(RZP_OFF_KEY, null);
   var perm;
   try { perm = Notification.requestPermission(); } catch (e) { perm = Promise.resolve('denied'); }   // doit partir directement du clic
-  Promise.resolve(perm).then(function(p) {
+  return Promise.resolve(perm).then(function(p) {
     if (p !== 'granted') { var er = new Error('perm'); er.rzp = 'perm'; throw er; }
     return rzpTimeout(navigator.serviceWorker.ready, 8000, 'sw');
   }).then(function(reg) {
@@ -14114,11 +14167,13 @@ function rzpEnable() {
   }).then(rzpRegister).then(function() {
     RZP.busy = false;
     rzpSay('Notifications activées ✅ Touche « Envoyer une notification test » pour vérifier.', true);
-    rzpRefresh();
+    rzpRefresh(); rzpBanner(null); RZPW.last = Date.now();
+    return true;
   }, function(e) {
     RZP.busy = false;
     rzpSay(rzpErrText(e), false);
     rzpRefresh();
+    return false;
   });
 }
 function rzpDisable() {
@@ -14129,6 +14184,7 @@ function rzpDisable() {
     var done = function() { return sub.unsubscribe(); };
     return rzpTimeout(RZ.sb.rpc('push_unsubscribe', { e: sub.endpoint }), 5000, 'net').then(done, done);
   }).then(function() {
+    rzpLocal(RZP_OFF_KEY, '1'); rzpLocal(RZP_EP_KEY, null); rzpBanner(null);
     RZP.busy = false; rzpSay('Notifications désactivées sur ce téléphone.', true); rzpRefresh();
   }, function(e) {
     RZP.busy = false; rzpSay(rzpErrText(e), false); rzpRefresh();
@@ -14200,16 +14256,121 @@ rzSignOut = function() {
   }).then(go, go);
 };
 
-// Chaque ouverture de l'app : si les notifications sont déjà autorisées, on (ré)enregistre le téléphone pour ce compte
-setInterval(function() {
+/* ── Garde-fou : les notifications restent actives ─────────────
+   iOS peut annuler l'abonnement d'un téléphone (mise à jour, icône réinstallée, abonnement expiré chez Apple…).
+   À l'ouverture de l'app et à chaque retour dans l'app (au plus toutes les 10 min) :
+   • l'abonnement est présent côté serveur → rien à faire ;
+   • absent côté serveur → on le réenregistre ; s'il avait été retiré par le serveur (Apple l'a déclaré mort),
+     on en recrée un neuf ;
+   • plus d'abonnement sur le téléphone mais autorisation toujours donnée → on se réabonne tout seul ;
+   • si iOS exige un appui → bandeau « Notifications coupées — RÉACTIVER ».
+   Rien n'est fait si la personne a désactivé elle-même, ou n'a jamais activé sur ce téléphone.
+   Ces repères sont propres au téléphone (pas synchronisés entre appareils). */
+var RZP_EP_KEY  = 'rzp-endpoint-v1';   // dernière adresse enregistrée depuis ce téléphone
+var RZP_OFF_KEY = 'rzp-off-v1';        // '1' = désactivé volontairement dans Paramètres
+var RZPW = { last: 0, running: false, dismissed: false, uid: '', every: 10 * 60 * 1000 };
+function rzpLocal(k, v) {
   try {
-    if (!RZ.session || !RZ.sb || RZP.busy || !rzpSupported()) return;
-    var uid = (RZ.session.user && RZ.session.user.id) || '';
-    if (!uid || RZP.synced === uid || Notification.permission !== 'granted') return;
-    RZP.synced = uid;       // une seule tentative par ouverture (le bouton Paramètres permet de réessayer)
-    rzpGetSub().then(function(sub) { if (sub) return rzpRegister(sub); }).catch(function() {});
+    if (v === undefined) return localStorage.getItem(k);
+    if (v === null) localStorage.removeItem(k); else localStorage.setItem(k, v);
   } catch (e) {}
-}, 4000);
+  return null;
+}
+function rzpWanted() {
+  if (rzpLocal(RZP_OFF_KEY) === '1') return false;
+  return Notification.permission === 'granted' || !!rzpLocal(RZP_EP_KEY);
+}
+function rzpFresh(reg) {
+  var opts = { userVisibleOnly: true, applicationServerKey: rzpB64ToU8(RZP_VAPID) };
+  return reg.pushManager.subscribe(opts).catch(function(e) {
+    if (e && e.name === 'InvalidStateError') {
+      return reg.pushManager.getSubscription().then(function(old) { return old ? old.unsubscribe() : null; })
+        .then(function() { return reg.pushManager.subscribe(opts); });
+    }
+    throw e;
+  });
+}
+function rzpWatch(force) {
+  try {
+    if (!RZ.session || !RZ.sb) { RZPW.uid = ''; return; }   // déconnecté : on revérifiera dès la reconnexion
+    if (RZPW.running || RZP.busy || !rzpSupported() || (rzpIsIOS() && !rzpStandalone())) return;
+    var uid = (RZ.session.user && RZ.session.user.id) || '';
+    if (uid !== RZPW.uid) { RZPW.uid = uid; force = true; }      // autre compte connecté : on revérifie tout de suite
+    if (!force && RZPW.last && Date.now() - RZPW.last < RZPW.every) return;
+    if (!rzpWanted()) { rzpBanner(null); RZPW.last = Date.now(); return; }
+    if (Notification.permission !== 'granted') {          // iOS a remis l'autorisation à zéro, ou l'a bloquée
+      rzpBanner(Notification.permission === 'denied' ? 'denied' : 'off');
+      RZPW.last = Date.now(); return;
+    }
+    RZPW.running = true; RZPW.last = Date.now();
+    var renew = false;
+    rzpGetSub().then(function(sub) {
+      if (!sub) { renew = true; return null; }
+      return RZ.sb.rpc('push_self', {}).then(function(r) {
+        if (r.error) { var er = new Error(r.error.message || 'rpc'); er.rzpNet = true; throw er; }
+        var known = (r.data || []).some(function(x) { return x && x.endpoint === sub.endpoint; });
+        if (known) { rzpLocal(RZP_EP_KEY, sub.endpoint); return 'ok'; }
+        if (rzpLocal(RZP_EP_KEY) === sub.endpoint) { renew = true; return sub.unsubscribe().then(function() { return null; }, function() { return null; }); }
+        return rzpRegister(sub).then(function() { return 'ok'; }, function(e) { var er = new Error((e && e.message) || 'rpc'); er.rzpNet = true; throw er; });   // jamais enregistré d'ici (ou autre compte) : on l'enregistre
+      });
+    }).then(function(r) {
+      if (r === 'ok') return 'ok';
+      if (!renew) return 'ok';
+      return rzpTimeout(navigator.serviceWorker.ready, 8000, 'sw').then(function(reg) {
+        return rzpFresh(reg).catch(function(e) { var er = new Error((e && e.name) || 'subscribe'); er.rzpSub = true; throw er; });
+      }).then(function(sub) {
+        return rzpRegister(sub).then(function() { return 'renewed'; }, function(e) { e.rzpNet = true; throw e; });
+      });
+    }).then(function() {
+      RZPW.running = false; rzpBanner(null);
+      try { if (document.getElementById('rzp-who')) rzpRefresh(); } catch (e) {}
+    }, function(e) {
+      RZPW.running = false;
+      if (e && e.rzpSub) { rzpBanner('off'); return; }      // iOS refuse de se réabonner sans appui → bandeau
+      RZPW.last = Date.now() - RZPW.every + 60000;          // réseau / serveur : on réessaie dans 1 min, sans alerter
+    });
+  } catch (e) { RZPW.running = false; }
+}
+
+/* Bandeau « Notifications coupées » (1 appui pour réactiver) */
+function rzpBanner(kind) {
+  var b = document.getElementById('rzp-banner');
+  if (!kind || RZPW.dismissed) { if (b) b.remove(); return; }
+  if (!document.getElementById('rzp-banner-style')) {
+    var st = document.createElement('style'); st.id = 'rzp-banner-style';
+    st.textContent =
+      '#rzp-banner{position:fixed;left:10px;right:10px;top:calc(env(safe-area-inset-top,0px) + 8px);z-index:9000;display:flex;align-items:center;gap:10px;' +
+      'background:var(--s2,#1b1b1b);border:1px solid #FFB300;border-radius:12px;padding:10px 10px 10px 12px;box-shadow:0 6px 24px rgba(0,0,0,.45)}' +
+      '#rzp-banner .rzp-b-txt{flex:1;font-size:12px;line-height:1.4;color:var(--txt,#ddd)}' +
+      '#rzp-banner .rzp-b-txt b{display:block;color:#FFB300;font-family:"Bebas Neue",sans-serif;letter-spacing:1px;font-size:15px;font-weight:400}' +
+      '#rzp-banner .rzp-b-go{font-family:"Bebas Neue",sans-serif;letter-spacing:1.5px;font-size:14px;background:#FFB300;color:#000;border:none;border-radius:8px;padding:9px 12px;cursor:pointer}' +
+      '#rzp-banner .rzp-b-x{background:none;border:none;color:var(--dim,#888);font-size:18px;padding:4px 6px;cursor:pointer}';
+    document.head.appendChild(st);
+  }
+  if (!b) { b = document.createElement('div'); b.id = 'rzp-banner'; document.body.appendChild(b); }
+  if (b.dataset.kind === kind) return;
+  b.dataset.kind = kind;
+  b.innerHTML = kind === 'denied'
+    ? '<div class="rzp-b-txt"><b>🔕 Notifications bloquées</b>Réglages de l’iPhone → Notifications → RIZE → Autoriser.</div>' +
+      '<button class="rzp-b-x" type="button" aria-label="Fermer" onclick="rzpBannerClose()">✕</button>'
+    : '<div class="rzp-b-txt"><b>🔕 Notifications coupées</b>iOS a coupé les notifications sur ce téléphone.</div>' +
+      '<button class="rzp-b-go" type="button" onclick="rzpBannerGo()">RÉACTIVER</button>' +
+      '<button class="rzp-b-x" type="button" aria-label="Fermer" onclick="rzpBannerClose()">✕</button>';
+}
+function rzpBannerClose() { RZPW.dismissed = true; rzpBanner(null); }   // revient à la prochaine ouverture de l'app
+function rzpBannerGo() {
+  var p = rzpEnable();                                  // appelé directement depuis l'appui (exigé par iOS)
+  if (p && p.then) p.then(function(ok) {
+    if (ok) { rzpBanner(null); try { showToast('🔔 Notifications réactivées'); } catch (e) {} }
+    else { try { showToast(RZP.say || 'Réactivation impossible', 'rgba(229,57,53,.9)'); } catch (e) {} }
+  });
+}
+
+// À l'ouverture de l'app (dès que le compte est prêt) puis à chaque retour au premier plan
+setInterval(function() { rzpWatch(); }, 4000);          // (limité à une vérification toutes les 10 min, sauf changement de compte)
+document.addEventListener('visibilitychange', function() {
+  if (document.visibilityState === 'visible') { RZPW.dismissed = false; setTimeout(function() { rzpWatch(); }, 1500); }
+});
 </script>
 </body>
 </html>
