@@ -5041,7 +5041,7 @@ function toggle(el, group) {
   el.closest('.card').classList.toggle('done-card');
   state[group].done += wasDone ? -1 : 1;
   updateProgress(group);
-  try { checksSave(); } catch(e) {}
+  try { checksSave(el.closest('.card')); } catch(e) {}
   try { focusSetsWriteAll(el.closest('.card'), !wasDone); } catch(e) {}
   try { if (typeof updateNavBadge === 'function') updateNavBadge(group); } catch(e) {}
 
@@ -5115,7 +5115,14 @@ function focusSetsLoadAll() {
   } catch(e) { return {}; }
 }
 function focusSetsSaveAll(all) {
-  try { localStorage.setItem(pKey(FOCUS_SETS_KEY), JSON.stringify({ date: localDateKey(new Date()), sets: all })); } catch(e) {}
+  try {
+    // heure de chaque modif, par exercice : deux téléphones sur le même profil fusionnent au lieu de s'écraser
+    var key = pKey(FOCUS_SETS_KEY), today = localDateKey(new Date()), now = Date.now(), prev = null, t = {};
+    try { prev = JSON.parse(localStorage.getItem(key) || 'null'); } catch(e2) {}
+    var ps = (prev && prev.date === today && prev.sets) || {}, pt = (prev && prev.date === today && prev.t) || {};
+    Object.keys(all).forEach(function(k) { t[k] = (pt[k] && JSON.stringify(ps[k]) === JSON.stringify(all[k])) ? pt[k] : now; });
+    localStorage.setItem(key, JSON.stringify({ date: today, sets: all, t: t }));
+  } catch(e) {}
 }
 /* Quand on coche/décoche l'exercice entier sur la carte : toutes les séries suivent */
 function focusSetsWriteAll(card, done) {
@@ -5139,7 +5146,7 @@ function focusSetCardDone(card, done) {
     try { if (typeof updateNavBadge === 'function') updateNavBadge(group); } catch(e) {}
     if (done && state[group].done > 0 && state[group].done === state[group].total) autoValidateCalendar(group);
   }
-  try { checksSave(); } catch(e) {}
+  try { checksSave(card); } catch(e) {}
 }
 
 function openFocus(card) {
@@ -9554,23 +9561,36 @@ function checksReset() {
 }
 
 function checksRestore() {
-  var saved = checksLoad();
-  if (!Object.keys(saved).length) return;
+  var saved = checksLoad(), fsets = {}, healed = [];
+  // séries du mode focus : toutes cochées = exercice fait, même si la coche de l'exercice s'est perdue
+  try { fsets = focusSetsLoadAll() || {}; } catch(e) {}
+  if (!Object.keys(saved).length && !Object.keys(fsets).length) return;
   document.querySelectorAll('.card .cb').forEach(function(cb) {
     var card   = cb.closest('.card');
     var group  = card ? card.dataset.group : '';
     var exName = card && card.querySelector('.ex-name') ? card.querySelector('.ex-name').textContent.trim() : '';
     var key    = group + '||' + exName;
-    if (saved[key] && !cb.classList.contains('done')) {
+    var fs     = fsets[key];
+    var allSets = Array.isArray(fs) && fs.length > 0 && fs.every(Boolean);
+    if ((saved[key] || allSets) && !cb.classList.contains('done')) {
       cb.classList.add('done');
       card.classList.add('done-card');
       if (state[group]) state[group].done++;
+      if (!saved[key]) healed.push(card);
     }
   });
   ['jambes','back','bras'].forEach(function(g) {
     if (typeof updateProgress  === 'function') updateProgress(g);
     if (typeof updateNavBadge  === 'function') updateNavBadge(g);
   });
+  // coches rattrapées : on les enregistre (elles repartent sur les autres téléphones) et on valide le jour si tout est fait
+  if (healed.length) {
+    var hg = {};
+    healed.forEach(function(card) { try { checksSave(card); } catch(e) {} hg[card.dataset.group] = 1; });
+    Object.keys(hg).forEach(function(g) {
+      if (state[g] && state[g].total > 0 && state[g].done === state[g].total) { try { autoValidateCalendar(g); } catch(e) {} }
+    });
+  }
 }
 
 
@@ -11484,16 +11504,25 @@ checksLoad = function() {
   } catch(e){ return {}; }
 };
 var _origChecksSave = checksSave;
-checksSave = function() {
-  var today=localDateKey(new Date()), checks={};
-  document.querySelectorAll('.card .cb').forEach(function(cb){
-    var card=cb.closest('.card');
-    var group=card?card.dataset.group:'';
-    var exName=card&&card.querySelector('.ex-name')?card.querySelector('.ex-name').textContent.trim():'';
+/* Coches du jour. On part de ce qui est ENREGISTRÉ (peut-être arrivé d'un autre téléphone par la synchro)
+   et on n'y change que l'exercice touché : un écran pas encore rafraîchi n'efface plus les coches des autres.
+   t = heure de chaque coche, pour fusionner deux téléphones ouverts sur le même profil. */
+checksSave = function(card) {
+  var today=localDateKey(new Date()), key=pKey(CHECKS_KEY), now=Date.now(), prev=null;
+  try { prev=JSON.parse(localStorage.getItem(key)||'null'); } catch(e) {}
+  if (!prev || prev.date!==today || !prev.checks || typeof prev.checks!=='object') prev={checks:{}, t:{}};
+  var checks=prev.checks, t=prev.t||{};
+  var cbs = card ? [card.querySelector('.cb')] : [].slice.call(document.querySelectorAll('.card .cb'));
+  cbs.forEach(function(cb){
+    if (!cb) return;
+    var c=cb.closest('.card');
+    var group=c?c.dataset.group:'';
+    var exName=c&&c.querySelector('.ex-name')?c.querySelector('.ex-name').textContent.trim():'';
     if (!group||!exName) return;
-    checks[group+'||'+exName]=cb.classList.contains('done');
+    var k=group+'||'+exName, v=cb.classList.contains('done');
+    if (!!checks[k]!==v || (card && !t[k])) { checks[k]=v; t[k]=now; }
   });
-  try { localStorage.setItem(pKey(CHECKS_KEY), JSON.stringify({date:today,checks:checks})); } catch(e) {}
+  try { localStorage.setItem(key, JSON.stringify({date:today,checks:checks,t:t})); } catch(e) {}
 };
 
 /* Planning */
@@ -12126,8 +12155,8 @@ function slSnap(g) {
     if (it.t && it.t !== 'add' && orig && orig !== name) it.o = orig;
     var m = slMetrics(card); if (m) it.m = m;
     var cb = card.querySelector('.cb');
-    if (cb && cb.classList.contains('done')) { it.d = 1; done++; }
     var fs = fsets[focusCardKey(card)];
+    if ((cb && cb.classList.contains('done')) || (Array.isArray(fs) && fs.length && fs.every(Boolean))) { it.d = 1; done++; }
     if (Array.isArray(fs) && fs.some(Boolean)) { it.s = fs.map(function(x) { return x ? 1 : 0; }); }
     var wt = card.querySelector('.weight-tracker'), skey = wt && wt.dataset.skey;
     if (skey) {
@@ -12313,12 +12342,59 @@ function rzPush() {
 }
 
 /* ── 3. Réception ──────────────────────────────────────────────── */
+/* Coches du jour et séries du mode focus : deux téléphones ouverts sur le même profil (ex. Chloé + l'admin)
+   cochent chacun des exercices différents. Au lieu de « le dernier envoi écrase tout », on fusionne
+   exercice par exercice (le plus récent gagne, grâce à l'heure t enregistrée pour chaque coche). */
+var RZ_MERGE_RE = /^(session-checks-v1|focus-sets-v1)$/;
+function rzMergeDay(k, localRaw, remoteRaw) {
+  var L, R, f = k === 'focus-sets-v1' ? 'sets' : 'checks';
+  try { L = JSON.parse(localRaw); } catch(e) { L = null; }
+  try { R = JSON.parse(remoteRaw); } catch(e) { R = null; }
+  var okL = L && typeof L === 'object' && typeof L.date === 'string' && L[f] && typeof L[f] === 'object';
+  var okR = R && typeof R === 'object' && typeof R.date === 'string' && R[f] && typeof R[f] === 'object';
+  if (!okL || !okR) return null;
+  if (L.date !== R.date) return L.date > R.date ? localRaw : remoteRaw;   // le jour le plus récent l'emporte
+  var tl = L.t || {}, tr = R.t || {}, out = {}, t = {};
+  var keys = {};
+  Object.keys(L[f]).forEach(function(x) { keys[x] = 1; });
+  Object.keys(R[f]).forEach(function(x) { keys[x] = 1; });
+  Object.keys(keys).sort().forEach(function(x) {
+    var inL = Object.prototype.hasOwnProperty.call(L[f], x), inR = Object.prototype.hasOwnProperty.call(R[f], x);
+    var a = tl[x] || 0, b = tr[x] || 0, v, tv;
+    if (!inR) { v = L[f][x]; tv = a; }
+    else if (!inL) { v = R[f][x]; tv = b; }
+    else if (a !== b) { v = a > b ? L[f][x] : R[f][x]; tv = Math.max(a, b); }
+    else if (JSON.stringify(L[f][x]) === JSON.stringify(R[f][x])) { v = L[f][x]; tv = a; }
+    else if (Array.isArray(L[f][x]) && Array.isArray(R[f][x])) {   // ancienne version sans heure : on garde ce qui est coché
+      var n = Math.max(L[f][x].length, R[f][x].length); v = [];
+      for (var i = 0; i < n; i++) v.push(!!(L[f][x][i] || R[f][x][i]));
+      tv = a;
+    } else { v = !!(L[f][x] || R[f][x]); tv = a; }
+    out[x] = v; if (tv) t[x] = tv;
+  });
+  var res = { date: L.date }; res[f] = out; res.t = t;
+  return JSON.stringify(res);
+}
+/* L'écran suit tout de suite les coches arrivées d'un autre téléphone (même en mode focus) */
+function rzChecksRefresh() {
+  try { if (typeof checksReset === 'function') checksReset(); if (typeof checksRestore === 'function') checksRestore(); } catch(e) {}
+  try {
+    if (typeof focusOverlay !== 'undefined' && focusOverlay.classList.contains('show') && typeof focusCards !== 'undefined') {
+      var card = focusCards[focusIdx], fl = card ? focusSetsLoadAll()[focusCardKey(card)] : null;
+      if (Array.isArray(fl)) document.querySelectorAll('#focus-sets-tracker .set-cb').forEach(function(cb, i) {
+        var on = !!fl[i]; cb.classList.toggle('done', on);
+        var row = cb.closest('.set-row'); if (row) row.classList.toggle('set-done', on);
+      });
+    }
+  } catch(e) {}
+  try { if (typeof current !== 'undefined' && current === 'home' && typeof renderHome === 'function') renderHome(); } catch(e) {}
+}
 function rzPull(p) {
   if (!RZ.sb || !RZ.session || !rzCanWrite(p)) return Promise.resolve(false);
   if (typeof navigator !== 'undefined' && navigator.onLine === false) return Promise.resolve(false);
   var pulls = rzJSON(RZ_PULL_KEY, {});
   var since = pulls[p] || '1970-01-01T00:00:00Z';
-  var changed = false, total = 0;
+  var changed = false, total = 0, checksIn = false, mergedOut = false;
   function page(from) {
     return RZ.sb.from('profile_data').select('key,value,ts,updated_at')
       .eq('profile_id', p).gt('updated_at', from).order('updated_at', { ascending: true }).limit(500)
@@ -12333,15 +12409,36 @@ function rzPull(p) {
             var full = 'u_' + p + '_' + r.key;
             var loc = meta[full];
             var ts = Number(r.ts);
+            var mergeable = RZ_MERGE_RE.test(r.key);
+            if (mergeable && r.value !== null && !(loc && !loc.d && loc.t >= ts)) {
+              var locRaw = rzRawGet(full);
+              var mg = locRaw !== null && locRaw !== r.value ? rzMergeDay(r.key, locRaw, r.value) : null;
+              if (mg !== null && mg !== rzMergeDay(r.key, r.value, r.value)) {
+                // la fusion contient des coches que le serveur n'a pas : on la garde et on la renvoie
+                if (mg !== locRaw) { _rzSet.call(localStorage, full, mg); changed = true; checksIn = true; }
+                meta[full] = { t: Math.max(Date.now(), ts + 1, (loc && loc.t) || 0), d: 1 };
+                mergedOut = true;
+                return;
+              }
+              if (mg !== null) {                                 // le serveur a déjà tout : on prend sa version
+                _rzSet.call(localStorage, full, r.value);
+                meta[full] = { t: ts, d: 0 };
+                changed = true; checksIn = true;
+                return;
+              }
+            }
             if (loc && loc.d && loc.t > ts) return;            // ma version locale est plus récente
             if (loc && !loc.d && loc.t >= ts) return;          // déjà à jour
             if (r.value === null) _rzRem.call(localStorage, full);
             else _rzSet.call(localStorage, full, r.value);
             meta[full] = { t: ts, d: 0 };
             changed = true;
+            if (mergeable) checksIn = true;
           });
         } finally { rzApplying = false; }
         rzSaveJSON(RZ_META_KEY, meta);
+        if (checksIn && p === CURRENT_PROFILE) rzChecksRefresh();
+        if (mergedOut) rzSchedulePush(300);
         if (data.length) { pulls[p] = data[data.length - 1].updated_at; rzSaveJSON(RZ_PULL_KEY, pulls); }
         if (data.length === 500) return page(pulls[p]);
       });
@@ -13297,7 +13394,9 @@ function rzdCompute(p, rows, now, extra) {
   if (lg && lg.g && typeof lg.g === 'object') Object.keys(lg.g).forEach(function(g) {
     var s = lg.g[g];
     if (!s || !rzdOkDate(s.date) || !Array.isArray(s.items) || rzdDN(s.date) > tn) return;
-    c.sessions.push({ g: g, date: s.date, at: rzdNum(s.at), done: rzdNum(s.done), total: rzdNum(s.total) || s.items.length,
+    // exercice fait = coché, ou toutes ses séries cochées en mode focus (rattrape les coches perdues entre deux téléphones)
+    var dn = s.items.filter(function(it) { return it && (it.d || rzdAllSets(it)); }).length;
+    c.sessions.push({ g: g, date: s.date, at: rzdNum(s.at), done: Math.max(rzdNum(s.done), dn), total: rzdNum(s.total) || s.items.length,
       dur: rzdNum(s.dur), note: typeof s.note === 'string' ? s.note : '', items: s.items.filter(function(it) { return it && typeof it.n === 'string'; }) });
   });
   // repli pour les séances faites avant cette mise à jour : reconstituée d'après les charges enregistrées
@@ -13376,6 +13475,19 @@ function rzdCompute(p, rows, now, extra) {
     c.nutri = nu;
   }
 
+  // Apple Santé : le jour le plus récent parmi aujourd'hui / hier
+  c.health = null;
+  var hl = extra && Array.isArray(extra.health) ? extra.health : [];
+  var yk = rzdKey(new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1));
+  hl.forEach(function(x) {
+    if (!x || (x.day !== tk && x.day !== yk)) return;
+    if (c.health && c.health.day === tk) return;
+    var act = x.active == null ? null : rzdNum(x.active), bas = x.basal == null ? null : rzdNum(x.basal);
+    var et = dayTot(x.day);
+    c.health = { day: x.day, act: act, bas: bas, spent: act !== null && bas !== null ? act + bas : null, steps: x.steps == null ? null : rzdNum(x.steps),
+                 ex: x.exercise == null ? null : rzdNum(x.exercise), at: rzdNum(x.at), eaten: et ? et.kcal : null };
+  });
+
   // à surveiller
   c.alerts = [];
   if (c.refAt) {
@@ -13397,6 +13509,12 @@ function rzdStatus(c) {
 
 /* ── Récupération cloud (lecture seule) ─────────────────────────────── */
 function rzdFetchProfile(p) {
+  // chiffres Apple Santé (si le script SQL « étape 4 » est installé ; sinon liste vide)
+  var hp = RZ.sb.rpc('health_get', { p: p, p_from: rzdKey(new Date(Date.now() - 8 * 86400000)) })
+    .then(function(r) { return r.error || !Array.isArray(r.data) ? [] : r.data; }, function() { return []; });
+  return Promise.all([rzdFetchProfileData(p), hp]).then(function(a) { a[0].health = a[1]; return a[0]; });
+}
+function rzdFetchProfileData(p) {
   return RZ.sb.from('profile_data').select('key,updated_at').eq('profile_id', p).limit(1000).then(function(r) {
     if (r.error) throw r.error;
     var all = r.data || [], rows = {}, last = null;
@@ -13428,7 +13546,7 @@ function rzdFetch() {
     var now = new Date();
     return res[0].map(function(x) {
       var m = mem[x.p];     // x.last = dernière écriture de TOUTES les clés du profil, pas seulement celles lues ici
-      return rzdCompute(x.p, x.rows, now, { lastAt: x.last, seenAt: m && m.last_seen_at, hasAccount: !!m });
+      return rzdCompute(x.p, x.rows, now, { lastAt: x.last, seenAt: m && m.last_seen_at, hasAccount: !!m, health: x.health });
     });
   });
 }
@@ -13461,6 +13579,7 @@ function rzdSetsTxt(it) {
   }
   return out.length ? out.join(' · ') + ' kg' : '';
 }
+function rzdAllSets(it) { return !!(it && Array.isArray(it.s) && it.s.length && it.s.every(function(x) { return !!x; })); }
 function rzdSessHTML(c) {
   if (!c.sessions || !c.sessions.length) return '';
   var p = c.p, sel = RZD.sg[p], s = null;
@@ -13494,13 +13613,13 @@ function rzdSessHTML(c) {
     }
     s.items.forEach(function(it) {
       var nSets = Array.isArray(it.s) ? it.s.length : 0, setsDone = nSets ? it.s.filter(Boolean).length : 0;
-      var st = s.recon ? 'w' : it.d ? 'd' : (setsDone || it.w) ? 'p' : 'n';
+      var st = s.recon ? 'w' : (it.d || rzdAllSets(it)) ? 'd' : (setsDone || it.w) ? 'p' : 'n';
       var ic = { d: '✓', p: '◐', n: '○', w: '•' }[st];
       var sub = [];
       if (it.t === 'var' && it.o) sub.push('variante de ' + it.o);
       else if (it.t === 'lib' && it.o) sub.push('remplace ' + it.o);
       else if (it.t === 'add') sub.push('ajouté au programme');
-      if (nSets && !it.d) sub.push('séries ' + setsDone + '/' + nSets);
+      if (nSets && st !== 'd') sub.push('séries ' + setsDone + '/' + nSets);
       var wtxt = rzdSetsTxt(it);
       h += '<div class="rzd-ex ' + st + '"><div class="rzd-ex-i">' + ic + '</div><div class="rzd-ex-b">'
         + '<div class="rzd-ex-n"><span>' + rzEsc(it.n) + '</span>' + (it.m ? '<em>' + rzEsc(it.m) + '</em>' : '') + '</div>'
@@ -13572,6 +13691,20 @@ function rzdCard(c) {
     h += '<span class="rzd-dim">Aucun repas enregistré sur 7 jours</span>' + (n.objectif && RZD_OBJ[n.objectif] ? '<small>objectif ' + RZD_OBJ[n.objectif] + '</small>' : '');
   } else h += '<span class="rzd-dim">Nutrition non renseignée</span>';
   h += '</div></div>';
+
+  // Apple Santé (montre)
+  var hs = c.health;
+  if (hs) {
+    var hd = hs.day === c.today ? 'aujourd’hui' : 'hier', sub = [];
+    if (hs.spent !== null && hs.act !== null) sub.push(rzdN(hs.act) + ' actives');
+    if (hs.steps !== null) sub.push(rzdN(hs.steps) + ' pas');
+    if (hs.ex !== null) sub.push(rzdN(hs.ex) + ' min d’exercice');
+    if (hs.spent !== null && hs.eaten !== null) { var bl = hs.eaten - hs.spent; sub.push('bilan ' + (bl > 0 ? '+' : bl < 0 ? '−' : '') + rzdN(Math.abs(bl)) + ' kcal'); }
+    if (hs.at) sub.push('reçu ' + rzdAgoTs(hs.at));
+    h += '<div class="rzd-line"><div class="rzd-ic">⌚</div><div class="rzd-lv">'
+      + (hs.spent !== null ? '<b>' + rzdN(hs.spent) + ' kcal dépensées</b> ' : hs.act !== null ? '<b>' + rzdN(hs.act) + ' kcal actives</b> ' : '<b>Montre</b> ')
+      + hd + '<small>' + rzEsc(sub.join(' · ')) + '</small></div></div>';
+  }
 
   // détails
   var open = !!RZD.exp[c.p];
@@ -14729,6 +14862,285 @@ setInterval(function() { rzpWatch(); }, 4000);          // (limité à une véri
 document.addEventListener('visibilitychange', function() {
   if (document.visibilityState === 'visible') { RZPW.dismissed = false; setTimeout(function() { rzpWatch(); }, 1500); }
 });
+</script>
+<script>
+/* ═══════════════════════════════════════════════════════════════════════
+   RIZE APPLE SANTÉ — chiffres de l'Apple Watch (via l'app Raccourcis de l'iPhone)
+   • Un raccourci « RIZE Santé » lit Apple Santé et envoie les chiffres du jour au serveur
+     (fonction health_push, avec la clé personnelle créée ici dans Paramètres).
+   • RIZE les relit (health_get) : bilan calorique dans Nutrition, pesées importées
+     automatiquement, et ligne ⌚ dans le tableau de bord de l'admin.
+   • Une appli web ne peut pas lire Apple Santé elle-même : c'est Apple qui l'interdit.
+   ═══════════════════════════════════════════════════════════════════════ */
+var RZS = { busy: false, status: null, statusErr: '', key: '', say: '', sayOk: true, arm: '', ranAt: 0 };
+var RZS_SHORTCUT = 'RIZE Santé';
+var RZS_CACHE_KEY = 'rzs-cache-v1';          // propre au téléphone (pas synchronisé : la source est le serveur)
+
+function rzsCacheAll() { try { return JSON.parse(localStorage.getItem(RZS_CACHE_KEY) || '{}') || {}; } catch (e) { return {}; } }
+function rzsCacheSet(all) { try { localStorage.setItem(RZS_CACHE_KEY, JSON.stringify(all)); } catch (e) {} }
+function rzsDays(p) { var c = rzsCacheAll()[p || CURRENT_PROFILE]; return c && Array.isArray(c.days) ? c.days : []; }
+function rzsKeyAgo(n) { var d = new Date(); d.setDate(d.getDate() - n); return localDateKey(d); }
+function rzsNum(x) { var n = Number(x); return isFinite(n) && x !== null && x !== '' ? n : null; }
+function rzsFmt(n) { return String(Math.round(n)).replace(/\B(?=(\d{3})+(?!\d))/g, ' '); }
+function rzsKm(n) { return (Math.round(n * 10) / 10).toString().replace('.', ','); }
+function rzsAgo(ms) {
+  if (!ms) return '';
+  var m = Math.round((Date.now() - ms) / 60000);
+  if (m < 2) return 'à l’instant';
+  if (m < 60) return 'il y a ' + m + ' min';
+  var h = Math.round(m / 60);
+  if (h < 24) return 'il y a ' + h + ' h';
+  var d = Math.round(h / 24);
+  return d === 1 ? 'hier' : 'il y a ' + d + ' j';
+}
+/* Le jour à afficher : aujourd'hui s'il y a des chiffres, sinon hier */
+function rzsPick(p) {
+  var days = rzsDays(p), t = rzsKeyAgo(0), y = rzsKeyAgo(1), out = null;
+  days.forEach(function(d) { if (d && (d.day === t || (d.day === y && !out))) out = d; });
+  days.forEach(function(d) { if (d && d.day === t) out = d; });
+  return out;
+}
+
+/* ── Lecture depuis le serveur ─────────────────────────────────────── */
+function rzsFetch(p, force) {
+  p = p || CURRENT_PROFILE;
+  if (!p || !RZ.session || !RZ.sb) return Promise.resolve(null);
+  var all = rzsCacheAll(), c = all[p];
+  if (!force && c && Date.now() - c.at < 60000) return Promise.resolve(c.days);
+  return RZ.sb.rpc('health_get', { p: p, p_from: rzsKeyAgo(14) }).then(function(r) {
+    if (r.error) throw r.error;
+    var a2 = rzsCacheAll();
+    a2[p] = { at: Date.now(), days: Array.isArray(r.data) ? r.data : [], imp: (a2[p] && a2[p].imp) || [] };
+    rzsCacheSet(a2);
+    if (p === CURRENT_PROFILE) { rzsImportWeights(p); rzsRenderNutri(); rzsRenderStatus(); }
+    return a2[p].days;
+  }).catch(function() { return c ? c.days : null; });     // hors ligne, ou script SQL pas encore installé
+}
+
+/* Pesées de la balance connectée → journal de poids de RIZE (jours sans pesée manuelle, une seule fois par jour) */
+function rzsImportWeights(p) {
+  try {
+    if (p !== CURRENT_PROFILE || (typeof rzCanWrite === 'function' && !rzCanWrite(p))) return;
+    var all = rzsCacheAll(), c = all[p]; if (!c) return;
+    var imp = c.imp || [], log = weightLoad(), have = {}, added = 0, lim = rzsKeyAgo(7);
+    log.forEach(function(e) { if (e && e.date) have[e.date] = 1; });
+    c.days.forEach(function(d) {
+      var kg = rzsNum(d && d.weight);
+      if (!kg || !d.day || d.day < lim || have[d.day] || imp.indexOf(d.day) !== -1) return;
+      log.push({ date: d.day, weight: Math.round(kg * 10) / 10, src: 'sante' }); imp.push(d.day); added++;
+    });
+    if (!added) return;
+    log.sort(function(a, b) { return a.date < b.date ? -1 : a.date > b.date ? 1 : 0; });
+    weightSave(log);
+    c.imp = imp.slice(-60); all[p] = c; rzsCacheSet(all);
+    try { if (typeof renderWeightCard === 'function') renderWeightCard(); } catch (e) {}
+  } catch (e) {}
+}
+
+/* ── Nutrition : dépense du jour et bilan ──────────────────────────── */
+function rzsRenderNutri() {
+  var page = document.getElementById('page-nutri'); if (!page) return;
+  var box = document.getElementById('rzs-nutri');
+  if (!box) {
+    var first = page.querySelector('.nutri-sec'); if (!first) return;
+    box = document.createElement('div'); box.id = 'rzs-nutri'; box.className = 'nutri-sec'; box.style.marginTop = '14px';
+    first.parentNode.insertBefore(box, first.nextSibling);
+  }
+  var d = rzsPick(CURRENT_PROFILE);
+  if (!d) { box.style.display = 'none'; box.innerHTML = ''; return; }
+  var isToday = d.day === rzsKeyAgo(0);
+  var act = rzsNum(d.active), bas = rzsNum(d.basal), steps = rzsNum(d.steps), ex = rzsNum(d.exercise), km = rzsNum(d.distance);
+  var spent = act !== null && bas !== null ? act + bas : null;
+  var eaten = null;
+  try { var meals = mealsLoad(d.day) || []; if (meals.length) { eaten = 0; meals.forEach(function(m) { eaten += (m.p || 0) * 4 + (m.g || 0) * 4 + (m.l || 0) * 9; }); } } catch (e) {}
+  var h = '<div class="nutri-sec-title">⌚ Apple Santé · ' + (isToday ? 'aujourd’hui' : 'hier') + '</div><div class="rzs-card">';
+  h += '<div class="rzs-top"><div><div class="rzs-big">' + (spent !== null ? rzsFmt(spent) : act !== null ? rzsFmt(act) : '—') + '</div>'
+    + '<div class="rzs-lbl">' + (spent !== null ? 'kcal dépensées' : 'kcal actives') + '</div></div>';
+  if (spent !== null && eaten !== null) {
+    var bil = Math.round(eaten - spent);
+    h += '<div class="rzs-bil ' + (bil <= 0 ? 'def' : 'sur') + '"><b>' + (bil > 0 ? '+' : bil < 0 ? '−' : '') + rzsFmt(Math.abs(bil)) + '</b><span>' + (bil <= 0 ? 'kcal de déficit' : 'kcal de surplus') + '</span></div>';
+  }
+  h += '</div>';
+  var parts = [];
+  if (act !== null && spent !== null) parts.push('🔥 ' + rzsFmt(act) + ' actives');
+  if (bas !== null) parts.push('😴 ' + rzsFmt(bas) + ' au repos');
+  if (eaten !== null) parts.push('🍽 ' + rzsFmt(eaten) + ' mangées');
+  if (parts.length) h += '<div class="rzs-row">' + parts.join(' · ') + '</div>';
+  var mv = [];
+  if (steps !== null) mv.push('🚶 ' + rzsFmt(steps) + ' pas');
+  if (ex !== null) mv.push('⏱ ' + rzsFmt(ex) + ' min d’exercice');
+  if (km !== null && km > 0) mv.push('📏 ' + rzsKm(km) + ' km');
+  if (mv.length) h += '<div class="rzs-row">' + mv.join(' · ') + '</div>';
+  h += '<div class="rzs-foot"><span>Mis à jour ' + rzsAgo(d.at) + (isToday ? ' · journée en cours' : '') + (spent === null && act !== null ? ' · calories au repos non reçues' : '') + '</span>'
+    + '<button type="button" class="rzs-upd" onclick="rzsRunShortcut()">🔄 Mettre à jour</button></div></div>';
+  box.innerHTML = h; box.style.display = '';
+}
+
+/* Lance le raccourci (le téléphone est déverrouillé : Apple Santé est lisible) */
+function rzsOpenURL(u) { location.href = u; }
+function rzsRunShortcut() {
+  RZS.ranAt = Date.now();
+  try { rzsOpenURL('shortcuts://run-shortcut?name=' + encodeURIComponent(RZS_SHORTCUT)); } catch (e) {}
+}
+
+/* ── Paramètres : section « APPLE SANTÉ » ──────────────────────────── */
+(function() {
+  if (document.getElementById('rzs-section')) return;
+  var st = document.createElement('style'); st.id = 'rzs-style';
+  st.textContent =
+    '.rzs-card{background:var(--s2,#141414);border:1px solid var(--s4,#2a2a2a);border-radius:12px;padding:12px 14px}' +
+    '.rzs-top{display:flex;justify-content:space-between;align-items:flex-end;gap:10px}' +
+    '.rzs-big{font-family:"Bebas Neue",sans-serif;font-size:34px;line-height:1;color:var(--wht,#fff)}' +
+    '.rzs-lbl{font-size:11px;color:var(--dim,#777);margin-top:2px}' +
+    '.rzs-bil{text-align:right}.rzs-bil b{display:block;font-family:"Bebas Neue",sans-serif;font-size:24px;line-height:1}' +
+    '.rzs-bil span{font-size:10px;color:var(--dim,#777)}.rzs-bil.def b{color:#2979FF}.rzs-bil.sur b{color:#FFB300}' +
+    '.rzs-row{font-size:12px;color:#ddd;margin-top:8px;line-height:1.5}' +
+    '.rzs-foot{display:flex;justify-content:space-between;align-items:center;gap:8px;margin-top:10px;font-size:10px;color:var(--dim,#777)}' +
+    '.rzs-upd{background:none;border:1px solid var(--s4,#333);color:var(--dim,#aaa);border-radius:8px;font-size:11px;padding:6px 9px;cursor:pointer;white-space:nowrap}' +
+    '#rzs-status{background:var(--s2);border:1px solid var(--s4);border-radius:10px;padding:12px 14px;margin-bottom:8px}' +
+    '.rzs-who{font-size:13px;color:var(--wht)}.rzs-st{font-size:11px;color:var(--dim);margin-top:3px;line-height:1.5}' +
+    '.rzs-say{font-size:11px;margin-top:8px;line-height:1.5;color:#E53935}.rzs-say.ok{color:var(--acc)}' +
+    '#rzs-keybox{margin-top:10px;background:rgba(0,0,0,.35);border:1px dashed var(--acc,#FFB300);border-radius:8px;padding:10px}' +
+    '#rzs-keybox code{display:block;font-size:11px;color:var(--wht,#fff);word-break:break-all;user-select:all;-webkit-user-select:all;line-height:1.4}' +
+    '#rzs-keybox button{margin-top:8px;width:100%;font-family:"Bebas Neue",sans-serif;font-size:15px;letter-spacing:1px;padding:9px;border:none;border-radius:8px;background:var(--acc,#FFB300);color:#000;cursor:pointer}' +
+    '#rzs-keybox small{display:block;font-size:10px;color:var(--dim,#777);margin-top:6px;line-height:1.4}';
+  document.head.appendChild(st);
+  var modal = document.getElementById('backup-modal'); if (!modal) return;
+  var after = document.getElementById('rzp-section') || modal.querySelector('.backup-section'); if (!after) return;
+  var sec = document.createElement('div');
+  sec.className = 'backup-section'; sec.id = 'rzs-section';
+  sec.innerHTML =
+    '<div class="backup-sec-title">APPLE SANTÉ (MONTRE)</div>' +
+    '<div id="rzs-status"><div class="rzs-who" id="rzs-who"></div><div class="rzs-st" id="rzs-st"></div>' +
+      '<div id="rzs-keybox" style="display:none"></div><div class="rzs-say" id="rzs-say"></div></div>' +
+    '<div class="backup-btn" id="rzs-btn-key" onclick="rzsNewKey()">' +
+      '<div class="backup-btn-icon">🔑</div><div class="backup-btn-info"><div class="backup-btn-name" id="rzs-key-name">CRÉER MA CLÉ APPLE SANTÉ</div>' +
+      '<div class="backup-btn-sub" id="rzs-key-sub">À coller une fois dans le raccourci « RIZE Santé »</div></div></div>' +
+    '<div class="backup-btn" id="rzs-btn-run" onclick="rzsRunShortcut()" style="display:none">' +
+      '<div class="backup-btn-icon">🔄</div><div class="backup-btn-info"><div class="backup-btn-name">METTRE À JOUR MAINTENANT</div>' +
+      '<div class="backup-btn-sub">Lance le raccourci, puis reviens dans RIZE</div></div></div>' +
+    '<div class="backup-btn" id="rzs-btn-del" onclick="rzsDelKey()" style="display:none">' +
+      '<div class="backup-btn-icon">🗑</div><div class="backup-btn-info"><div class="backup-btn-name" id="rzs-del-name">SUPPRIMER MA CLÉ</div>' +
+      '<div class="backup-btn-sub">Le raccourci n’enverra plus rien</div></div></div>';
+  after.parentNode.insertBefore(sec, after.nextSibling);
+})();
+
+function rzsSayMsg(txt, ok) { RZS.say = txt || ''; RZS.sayOk = ok !== false; rzsRenderStatus(); }
+function rzsRenderStatus() {
+  var who = document.getElementById('rzs-who'); if (!who) return;
+  var stEl = document.getElementById('rzs-st'), say = document.getElementById('rzs-say'), kb = document.getElementById('rzs-keybox');
+  var bKey = document.getElementById('rzs-btn-key'), bRun = document.getElementById('rzs-btn-run'), bDel = document.getElementById('rzs-btn-del');
+  var s = RZS.status, signed = !!(RZ.session && RZ.sb);
+  if (!signed) { who.textContent = 'Connecte-toi à ton compte RIZE pour relier ta montre.'; stEl.textContent = ''; }
+  else if (RZS.statusErr) { who.textContent = 'Apple Santé pas encore disponible'; stEl.textContent = RZS.statusErr; }
+  else if (!s) { who.textContent = 'Vérification…'; stEl.textContent = ''; }
+  else if (!s.key) { who.textContent = 'Pas encore relié'; stEl.textContent = 'Calories, pas et exercice de ta montre, envoyés tout seuls par un raccourci iPhone. Installation : 10 minutes, une seule fois.'; }
+  else {
+    var d = rzsPick(CURRENT_PROFILE);
+    who.textContent = s.last_used_at ? '✓ Relié · dernier envoi ' + rzsAgo(Date.parse(s.last_used_at)) : '✓ Clé créée · en attente du premier envoi du raccourci';
+    var parts = [];
+    if (d) {
+      if (rzsNum(d.active) !== null) parts.push(rzsFmt(d.active) + ' kcal actives');
+      if (rzsNum(d.steps) !== null) parts.push(rzsFmt(d.steps) + ' pas');
+      stEl.textContent = (d.day === rzsKeyAgo(0) ? 'Aujourd’hui : ' : 'Hier : ') + (parts.join(' · ') || 'chiffres reçus');
+    } else stEl.textContent = s.last_used_at ? 'Rien reçu pour aujourd’hui : lance une mise à jour.' : 'Colle la clé dans le raccourci, puis lance-le une fois pour tester.';
+  }
+  if (RZS.key) {
+    kb.style.display = '';
+    kb.innerHTML = '<code id="rzs-keytxt">' + RZS.key + '</code><button type="button" onclick="rzsCopyKey()">COPIER LA CLÉ</button>'
+      + '<small>À coller dans le raccourci « RIZE Santé » (bloc « Texte »). Elle ne sera plus affichée : garde-la seulement dans le raccourci, ne la partage pas.</small>';
+  } else { kb.style.display = 'none'; kb.innerHTML = ''; }
+  say.textContent = RZS.say; say.className = 'rzs-say' + (RZS.sayOk ? ' ok' : '');
+  var hasKey = !!(s && s.key), can = signed && !RZS.statusErr && !!s;
+  bKey.style.display = can ? '' : 'none';
+  document.getElementById('rzs-key-name').textContent = RZS.arm === 'new' ? '⚠️ TOUCHE ENCORE POUR REMPLACER' : hasKey ? 'NOUVELLE CLÉ' : 'CRÉER MA CLÉ APPLE SANTÉ';
+  document.getElementById('rzs-key-sub').textContent = RZS.arm === 'new' ? 'L’ancienne clé ne marchera plus : il faudra coller la nouvelle dans le raccourci'
+    : hasKey ? 'Si tu as perdu la clé ou changé de téléphone' : 'À coller une fois dans le raccourci « RIZE Santé »';
+  bRun.style.display = can && hasKey ? '' : 'none';
+  bDel.style.display = can && hasKey ? '' : 'none';
+  document.getElementById('rzs-del-name').textContent = RZS.arm === 'del' ? '⚠️ TOUCHE ENCORE POUR SUPPRIMER' : 'SUPPRIMER MA CLÉ';
+}
+function rzsRefreshStatus() {
+  if (!RZ.session || !RZ.sb) { RZS.status = null; rzsRenderStatus(); return Promise.resolve(); }
+  return RZ.sb.rpc('health_status', {}).then(function(r) {
+    if (r.error) throw r.error;
+    RZS.status = r.data || { key: false }; RZS.statusErr = '';
+    rzsRenderStatus();
+  }).catch(function(e) {
+    var m = String((e && (e.message || e.code)) || '');
+    RZS.statusErr = /health_status|PGRST202|function|404/i.test(m) ? 'Le script Supabase « étape 4 Apple Santé » n’est pas encore installé.' : 'Hors ligne ? Réessaie dans un instant.';
+    rzsRenderStatus();
+  });
+}
+function rzsArm(kind) { RZS.arm = kind; rzsRenderStatus(); clearTimeout(RZS.armT); RZS.armT = setTimeout(function() { RZS.arm = ''; rzsRenderStatus(); }, 4000); }
+function rzsNewKey() {
+  if (RZS.busy || !RZ.session || !RZ.sb) return;
+  if (RZS.status && RZS.status.key && RZS.arm !== 'new') { rzsArm('new'); return; }
+  RZS.arm = ''; RZS.busy = true; rzsSayMsg('Création de la clé…', true);
+  RZ.sb.rpc('health_token_new', {}).then(function(r) {
+    RZS.busy = false;
+    if (r.error) throw r.error;
+    RZS.key = String(r.data || ''); RZS.status = { key: true, created_at: new Date().toISOString(), last_used_at: null };
+    rzsSayMsg('Clé créée ✅ Copie-la et colle-la dans le raccourci.', true);
+  }).catch(function(e) { RZS.busy = false; rzsSayMsg('Impossible de créer la clé (' + ((e && e.message) || 'erreur') + ').', false); });
+}
+function rzsCopyKey() {
+  var k = RZS.key; if (!k) return;
+  var done = function() { rzsSayMsg('Clé copiée 📋 Colle-la dans le raccourci « RIZE Santé ».', true); try { showToast('📋 Clé copiée'); } catch (e) {} };
+  try {
+    if (navigator.clipboard && navigator.clipboard.writeText) { navigator.clipboard.writeText(k).then(done, function() { rzsSayMsg('Copie impossible : sélectionne la clé et copie-la à la main.', false); }); return; }
+  } catch (e) {}
+  rzsSayMsg('Copie impossible : sélectionne la clé et copie-la à la main.', false);
+}
+function rzsDelKey() {
+  if (RZS.busy || !RZ.session || !RZ.sb) return;
+  if (RZS.arm !== 'del') { rzsArm('del'); return; }
+  RZS.arm = ''; RZS.busy = true;
+  RZ.sb.rpc('health_token_revoke', {}).then(function(r) {
+    RZS.busy = false;
+    if (r.error) throw r.error;
+    RZS.key = ''; RZS.status = { key: false };
+    rzsSayMsg('Clé supprimée. Le raccourci n’enverra plus rien.', true);
+  }).catch(function(e) { RZS.busy = false; rzsSayMsg('Suppression impossible (' + ((e && e.message) || 'erreur') + ').', false); });
+}
+
+/* ── Branchements ──────────────────────────────────────────────────── */
+(function() {
+  if (typeof window.openBackup === 'function') {
+    var ob = window.openBackup;
+    window.openBackup = function() {
+      var r = ob.apply(this, arguments);
+      RZS.key = ''; RZS.say = ''; RZS.arm = '';
+      try { rzsRenderStatus(); rzsRefreshStatus(); rzsFetch(CURRENT_PROFILE); } catch (e) {}
+      return r;
+    };
+  }
+  if (typeof window.renderNutri === 'function') {
+    var rn = window.renderNutri;
+    window.renderNutri = function() {
+      var r = rn.apply(this, arguments);
+      try { rzsRenderNutri(); rzsFetch(CURRENT_PROFILE); } catch (e) {}
+      return r;
+    };
+  }
+  // Retour dans RIZE (après le raccourci, ou simplement plus tard) : on relit les chiffres
+  document.addEventListener('visibilitychange', function() {
+    if (document.visibilityState !== 'visible' || !CURRENT_PROFILE) return;
+    var fresh = Date.now() - RZS.ranAt < 5 * 60000;
+    var go = function() {
+      rzsFetch(CURRENT_PROFILE, fresh).then(function() {
+        if (document.getElementById('backup-modal') && document.getElementById('backup-modal').classList.contains('show')) rzsRefreshStatus();
+      });
+    };
+    setTimeout(go, fresh ? 2500 : 1500);
+    if (fresh) setTimeout(function() { rzsFetch(CURRENT_PROFILE, true); }, 9000);
+  });
+  // À l'ouverture de l'app : une lecture dès que le compte est prêt (pesées de la balance, bilan)
+  var tries = 0, iv = setInterval(function() {
+    if (++tries > 30) { clearInterval(iv); return; }
+    if (CURRENT_PROFILE && RZ.session && RZ.sb) { clearInterval(iv); rzsFetch(CURRENT_PROFILE); }
+  }, 2000);
+})();
 </script>
 </body>
 </html>
