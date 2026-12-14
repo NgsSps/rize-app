@@ -2684,6 +2684,20 @@ body.modal-open #nav { display:none !important; }
 .rz-inv-msg:empty{display:none}
 .rz-inv-msg.ok{color:#00C853}
 .rz-inv-msg.err{color:#FF5252}
+/* Créer un profil (admin) */
+.rz-np-open{margin:4px 0 12px}
+.rz-np .rz-input{width:100%;box-sizing:border-box;margin-top:10px}
+.rz-np-lbl{font-family:'Bebas Neue',sans-serif;font-size:12px;letter-spacing:1.5px;color:#aaa;margin:12px 0 6px}
+.rz-np-lbl span{font-family:inherit;letter-spacing:.5px;color:#666;text-transform:none}
+.rz-np-sw{display:flex;flex-wrap:wrap;gap:10px}
+.rz-sw{width:30px;height:30px;border-radius:50%;cursor:pointer;border:2px solid transparent;box-sizing:border-box;transition:transform .15s}
+.rz-sw.on{border-color:#fff;transform:scale(1.12);opacity:1!important}
+.rz-np-row{display:flex;gap:10px;margin-top:14px}
+.rz-np-row .rz-btn{flex:1;margin:0}
+.rz-del-row{text-align:right;margin-top:6px}
+.rz-del{background:none;border:none;color:#777;font-size:11px;text-decoration:underline;padding:4px 0;cursor:pointer;font-family:inherit}
+.rz-del.arm{color:#FF5252;text-decoration:none;font-weight:600}
+.rz-card.rz-new{box-shadow:0 0 0 2px var(--pc)}
 
 /* ══ RIZE MESSAGES ══ */
 .rzm-bell{position:relative;font-size:20px;cursor:pointer;padding:4px 6px;line-height:1;user-select:none;-webkit-user-select:none}
@@ -12270,12 +12284,66 @@ var _rzRem = Storage.prototype.removeItem;
 var rzApplying = false;
 
 function rzProfiles() { return Object.keys(PROFILE_CONFIG); }
+
+/* ── Liste des profils (étape 5) ────────────────────────────────────
+   Les profils ne sont plus figés dans le code : l'admin en crée depuis la page ADMIN.
+   La liste vient du serveur (profiles_list), gardée en cache pour démarrer hors ligne.
+   Sans le script SQL de l'étape 5 → on garde les 5 profils d'origine, rien ne change. */
+var RZ_PROFILES_KEY = 'rz-profiles-v1';
+var RZP_SIG = '';
+function rzInitial(name) { var c = String(name || '?').trim().charAt(0); return c ? c.toUpperCase() : '?'; }
+function rzProfilesApply(list) {
+  if (!Array.isArray(list)) return false;
+  var ok = list.filter(function(x) {
+    return x && typeof x.id === 'string' && /^[a-z][a-z0-9]{1,19}$/.test(x.id) && typeof x.name === 'string' && x.name.trim()
+      && typeof x.color === 'string' && /^#[0-9A-Fa-f]{6}$/.test(x.color);
+  });
+  if (!ok.length || !ok.some(function(x) { return x.id === 'mathieu'; })) return false;   // liste incomplète : on ne touche à rien
+  var sig = JSON.stringify(ok.map(function(x) { return [x.id, x.name, x.color, x.pin || '']; }));
+  if (sig === RZP_SIG) return true;
+  RZP_SIG = sig;
+  Object.keys(PROFILE_CONFIG).forEach(function(k) { delete PROFILE_CONFIG[k]; });
+  ok.forEach(function(x) {
+    var col = x.color.toUpperCase();
+    PROFILE_CONFIG[x.id] = { name: x.name.trim(), color: col, initial: rzInitial(x.name) };
+    try { if (typeof PROFILE_DEFAULT_COLORS !== 'undefined') PROFILE_DEFAULT_COLORS[x.id] = { color: col, rgb: rzHexRgb(col) }; } catch(e) {}
+    try {
+      if (typeof PROFILE_DEFAULT_PINS !== 'undefined') {
+        if (x.pin && /^[0-9]{4}$/.test(x.pin)) PROFILE_DEFAULT_PINS[x.id] = x.pin;
+        else if (!PROFILE_DEFAULT_PINS[x.id]) PROFILE_DEFAULT_PINS[x.id] = '0000';
+      }
+    } catch(e) {}
+  });
+  rzRenderProfileCards();
+  return true;
+}
+function rzRenderProfileCards() {
+  var wrap = document.querySelector('#profile-select-view .profile-cards'); if (!wrap) return;
+  wrap.innerHTML = rzProfiles().map(function(p) {
+    var c = PROFILE_CONFIG[p];
+    return '<div class="profile-card" onclick="selectProfile(\'' + p + '\')" style="border-color:rgba(' + rzHexRgb(c.color) + ',.28)">'
+      + '<div class="profile-avatar" style="background:' + c.color + '">' + rzEsc(c.initial) + '</div>'
+      + '<div class="profile-name">' + rzEsc(c.name) + '</div></div>';
+  }).join('');
+  try { if (RZ.started) rzApplyProfileFilter(); } catch(e) {}
+}
+function rzProfilesFetch() {
+  if (!RZ.sb || !RZ.session) return Promise.resolve(null);
+  return RZ.sb.rpc('profiles_list').then(function(res) {
+    if (res.error) throw res.error;
+    RZ.profilesServer = true;
+    if (Array.isArray(res.data) && rzProfilesApply(res.data)) rzSaveJSON(RZ_PROFILES_KEY, res.data);
+    // profil ouvert qui n'existe plus (supprimé par l'admin) → retour au choix du profil
+    if (typeof CURRENT_PROFILE !== 'undefined' && CURRENT_PROFILE && !PROFILE_CONFIG[CURRENT_PROFILE]) { try { logout(); } catch(e) {} }
+    return res.data;
+  }).catch(function() { return null; });      // hors ligne, ou script de l'étape 5 pas encore installé
+}
 function rzRawGet(k) { try { return localStorage.getItem(k); } catch(e) { return null; } }
 function rzJSON(k, def) { try { var v = rzRawGet(k); return v ? JSON.parse(v) : def; } catch(e) { return def; } }
 function rzSaveJSON(k, v) { try { _rzSet.call(localStorage, k, JSON.stringify(v)); } catch(e) {} }
 
 function rzParse(full) {
-  var m = /^u_([a-z]+)_(.+)$/.exec(full || '');
+  var m = /^u_([a-z][a-z0-9]*)_(.+)$/.exec(full || '');
   if (!m || rzProfiles().indexOf(m[1]) < 0 || RZ_SKIP_RE.test(m[2])) return null;
   return { p: m[1], k: m[2] };
 }
@@ -12546,7 +12614,7 @@ function rzHideAuth() { var o = rzEl('rz-auth'); if (o) o.classList.remove('show
 
 function rzLoadMember() {
   if (!RZ.sb || !RZ.session) return Promise.resolve(null);
-  return RZ.sb.from('members').select('user_id,email,profile_id,requested_profile,is_admin')
+  var q = RZ.sb.from('members').select('user_id,email,profile_id,requested_profile,is_admin')
     .eq('user_id', RZ.session.user.id).maybeSingle()
     .then(function(res) {
       if (res.error) throw res.error;
@@ -12554,6 +12622,7 @@ function rzLoadMember() {
       if (RZ.member) rzSaveJSON(RZ_MEMBER_KEY, RZ.member);
       return RZ.member;
     });
+  return Promise.all([q, rzProfilesFetch()]).then(function(r) { return r[0]; });
 }
 
 /* Écran à afficher selon l'état du compte */
@@ -12572,7 +12641,7 @@ function rzRoute() {
 function rzApplyProfileFilter() {
   var m = RZ.member;
   document.querySelectorAll('#profile-select-view .profile-card').forEach(function(card) {
-    var mt = /selectProfile\('([a-z]+)'\)/.exec(card.getAttribute('onclick') || '');
+    var mt = /selectProfile\('([a-z][a-z0-9]*)'\)/.exec(card.getAttribute('onclick') || '');
     if (!mt) return;
     // L'admin ne voit ici que SON profil (les autres : bouton « ADMIN — TOUS LES PROFILS » sur l'accueil). Sans profil rattaché → on montre tout, pour ne jamais rester bloqué.
     var ok = !m || m.profile_id === mt[1] || (m.is_admin && !m.profile_id);
@@ -12772,9 +12841,33 @@ function rzOpenAdmin() {
           + ' onkeydown="if(event.key===\'Enter\'){event.preventDefault();rzAdminSaveInvite(\'' + p + '\');}">'
           + '<button class="rz-mini rz-save" id="rz-invbtn-' + p + '" onclick="rzAdminSaveInvite(\'' + p + '\')">OK</button></div>'
           + '<div class="rz-inv-msg" id="rz-invmsg-' + p + '"></div>';
+        if (!acc && RZ.profilesServer) html += '<div class="rz-del-row"><button class="rz-del" id="rz-del-' + p + '" onclick="rzAdminDeleteProfile(\'' + p + '\')">Supprimer ce profil</button></div>';
       }
       html += '</div>';
     });
+
+    // Créer un profil (étape 5)
+    if (RZ.profilesServer) {
+      var used = rzProfiles().map(function(p) { return PROFILE_CONFIG[p].color.toUpperCase(); });
+      var c0 = RZP_COLORS.filter(function(c) { return used.indexOf(c) < 0; })[0] || RZP_COLORS[0];
+      RZ_ADMIN.npColor = c0;
+      html += '<button class="rz-btn ghost rz-np-open" id="rz-np-open" onclick="rzNpToggle(true)">＋ CRÉER UN PROFIL</button>'
+        + '<div class="rz-card rz-np" id="rz-np" style="display:none;--pc:' + c0 + ';--pcr:' + rzHexRgb(c0) + '">'
+        + '<div class="rz-card-top"><div class="profile-avatar rz-av" id="rz-np-av" style="background:' + c0 + '">?</div>'
+        + '<div class="rz-row-main"><div class="rz-email">NOUVEAU PROFIL</div><div class="rz-dim">il apparaîtra sur tous les téléphones</div></div></div>'
+        + '<input class="rz-input" id="rz-np-name" maxlength="20" autocomplete="off" autocapitalize="words" placeholder="Prénom" oninput="rzNpPreview()"'
+        + ' onkeydown="if(event.key===\'Enter\'){event.preventDefault();rzAdminCreateProfile();}">'
+        + '<div class="rz-np-lbl">COULEUR</div><div class="rz-np-sw">' + RZP_COLORS.map(function(c) {
+            return '<div class="rz-sw' + (c === c0 ? ' on' : '') + '" data-c="' + c + '" style="background:' + c + (used.indexOf(c) >= 0 ? ';opacity:.45' : '') + '" onclick="rzNpColor(this)"></div>';
+          }).join('') + '</div>'
+        + '<div class="rz-np-lbl">CODE PIN DE DÉPART <span>(la personne pourra le changer)</span></div>'
+        + '<input class="rz-input" id="rz-np-pin" inputmode="numeric" pattern="[0-9]*" maxlength="4" autocomplete="off" value="0000">'
+        + '<div class="rz-np-row"><button class="rz-btn" id="rz-np-go" onclick="rzAdminCreateProfile()">CRÉER LE PROFIL</button>'
+        + '<button class="rz-btn ghost" onclick="rzNpToggle(false)">ANNULER</button></div>'
+        + '<div class="rz-inv-msg" id="rz-np-msg"></div></div>';
+    } else {
+      html += '<div class="rz-help">Pour créer de nouveaux profils depuis ici : lance une fois le script SQL de l’étape 5 dans Supabase.</div>';
+    }
 
     var loose = members.filter(function(m) { return !m.profile_id && !m.is_admin; });
     if (loose.length) {
@@ -12791,9 +12884,93 @@ function rzOpenAdmin() {
       });
     }
     rzEl('rz-admin-body').innerHTML = html;
+    if (RZ_ADMIN.focusNew && PROFILE_CONFIG[RZ_ADMIN.focusNew]) {
+      var np = RZ_ADMIN.focusNew; RZ_ADMIN.focusNew = null;
+      var card = rzEl('rz-card-' + np);
+      if (card) { card.classList.add('rz-new'); try { card.scrollIntoView({ block: 'center' }); } catch(e) {} }
+      rzInvMsg(np, '✓ Profil créé. Mets ici l’email de ' + PROFILE_CONFIG[np].name + ' : en créant son compte avec cet email, cette personne arrivera directement dans ce profil.', true);
+    }
   }).catch(function(e) {
     rzEl('rz-admin-body').innerHTML = '<div class="rz-msg">' + rzEsc(rzErrFr(e)) + '</div>';
   });
+}
+/* ── Créer / supprimer un profil (admin) ── */
+var RZP_COLORS = ['#00C853', '#FF6B35', '#A259FF', '#2979FF', '#E53935', '#FFD600', '#FF4081', '#00BCD4'];
+function rzNpToggle(on) {
+  var f = rzEl('rz-np'), b = rzEl('rz-np-open'); if (!f) return;
+  f.style.display = on ? '' : 'none'; if (b) b.style.display = on ? 'none' : '';
+  if (on) { var n = rzEl('rz-np-name'); if (n) { n.value = ''; try { n.focus(); } catch(e) {} } rzNpPreview(); rzInvMsgEl('rz-np-msg', ''); }
+}
+function rzNpColor(el) {
+  RZ_ADMIN.npColor = el.getAttribute('data-c');
+  document.querySelectorAll('#rz-np .rz-sw').forEach(function(x) { x.classList.toggle('on', x === el); });
+  var f = rzEl('rz-np'); if (f) { f.style.setProperty('--pc', RZ_ADMIN.npColor); f.style.setProperty('--pcr', rzHexRgb(RZ_ADMIN.npColor)); }
+  rzNpPreview();
+}
+function rzNpPreview() {
+  var av = rzEl('rz-np-av'), n = rzEl('rz-np-name'); if (!av || !n) return;
+  av.textContent = n.value.trim() ? rzInitial(n.value) : '?';
+  av.style.background = RZ_ADMIN.npColor || '#FFB300';
+}
+function rzInvMsgEl(id, txt, ok) {
+  var m = rzEl(id); if (!m) return;
+  m.textContent = txt || ''; m.className = 'rz-inv-msg' + (ok ? ' ok' : (txt ? ' err' : ''));
+}
+function rzProfErr(e) {
+  var raw = (e && (e.message || e.msg)) || String(e || '');
+  if (/profile_create|profile_delete|PGRST202|Could not find the function|does not exist/i.test(raw)) return 'Lance d’abord le script SQL de l’étape 5 dans Supabase.';
+  if (/réservé|caractères|chiffres|couleur|déjà|trop de profils|compte est relié|ne peut pas|inconnu/i.test(raw)) return raw.charAt(0).toUpperCase() + raw.slice(1);
+  return rzErrFr(e);
+}
+function rzAdminCreateProfile() {
+  var n = rzEl('rz-np-name'), pinEl = rzEl('rz-np-pin'), btn = rzEl('rz-np-go');
+  if (!n || !pinEl || !btn || btn.disabled) return;
+  var name = n.value.trim().replace(/\s+/g, ' '), pin = (pinEl.value || '').trim() || '0000';
+  if (!name) { rzInvMsgEl('rz-np-msg', '⚠️ Mets un prénom', false); return; }
+  if (/[<>"&\\]/.test(name)) { rzInvMsgEl('rz-np-msg', '⚠️ Pas de caractères spéciaux dans le prénom', false); return; }
+  if (!/^[0-9]{4}$/.test(pin)) { rzInvMsgEl('rz-np-msg', '⚠️ Le code PIN doit faire 4 chiffres', false); return; }
+  if (rzProfiles().some(function(p) { return PROFILE_CONFIG[p].name.toLowerCase() === name.toLowerCase(); })) { rzInvMsgEl('rz-np-msg', '⚠️ Un profil porte déjà ce prénom', false); return; }
+  btn.disabled = true; btn.textContent = 'CRÉATION…'; rzInvMsgEl('rz-np-msg', '');
+  var fail = function(e) {
+    btn.disabled = false; btn.textContent = 'CRÉER LE PROFIL';
+    try { console.error('[RIZE profil]', e); } catch(x) {}
+    rzInvMsgEl('rz-np-msg', '⚠️ ' + rzProfErr(e), false);
+  };
+  RZ.sb.rpc('profile_create', { p_name: name, p_color: RZ_ADMIN.npColor || RZP_COLORS[0], p_pin: pin }).then(function(res) {
+    if (res.error) return fail(res.error);
+    var id = res.data && res.data.id;
+    return rzProfilesFetch().then(function() {
+      showToast('✓ Profil ' + name + ' créé', 'rgba(0,200,83,.95)');
+      RZ_ADMIN.focusNew = id;
+      rzOpenAdmin();
+    });
+  }, fail);
+}
+function rzAdminDeleteProfile(p) {
+  var b = rzEl('rz-del-' + p); if (!b || b.disabled || !PROFILE_CONFIG[p]) return;
+  var name = PROFILE_CONFIG[p].name;
+  if (b.dataset.confirm !== '1') {
+    b.dataset.confirm = '1'; b.classList.add('arm');
+    b.textContent = 'Sûr ? Le profil ' + name + ' et toutes ses données seront effacés — appuie encore';
+    setTimeout(function() { if (b && b.dataset.confirm === '1') { b.dataset.confirm = ''; b.classList.remove('arm'); b.textContent = 'Supprimer ce profil'; } }, 6000);
+    return;
+  }
+  b.disabled = true; b.textContent = 'Suppression…';
+  RZ.sb.rpc('profile_delete', { p: p }).then(function(res) {
+    if (res.error) { b.disabled = false; b.dataset.confirm = ''; b.classList.remove('arm'); b.textContent = 'Supprimer ce profil'; showToast('⚠️ ' + rzProfErr(res.error), 'rgba(229,57,53,.95)'); return; }
+    // ce téléphone oublie aussi les données de ce profil (sinon elles reviendraient si un profil du même nom est recréé)
+    try {
+      var del = [];
+      for (var i = 0; i < localStorage.length; i++) { var k = localStorage.key(i); if (k && k.indexOf('u_' + p + '_') === 0) del.push(k); }
+      del.forEach(function(k) { _rzRem.call(localStorage, k); });
+      var meta = rzJSON(RZ_META_KEY, {}); Object.keys(meta).forEach(function(k) { if (k.indexOf('u_' + p + '_') === 0) delete meta[k]; }); rzSaveJSON(RZ_META_KEY, meta);
+      var pulls = rzJSON(RZ_PULL_KEY, {}); delete pulls[p]; rzSaveJSON(RZ_PULL_KEY, pulls);
+    } catch(e) {}
+    return rzProfilesFetch().then(function() {
+      showToast('✓ Profil ' + name + ' supprimé', 'rgba(0,200,83,.95)');
+      rzOpenAdmin();
+    });
+  }, function(e) { b.disabled = false; b.dataset.confirm = ''; b.textContent = 'Supprimer ce profil'; showToast('⚠️ ' + rzProfErr(e), 'rgba(229,57,53,.95)'); });
 }
 function rzCloseAdmin() { if (typeof current !== 'undefined' && current === 'admin') switchTab('home'); }
 
@@ -12865,6 +13042,7 @@ function rzStart() {
     auth: { persistSession: true, autoRefreshToken: true, detectSessionInUrl: true, storageKey: 'rize-auth' }
   });
   RZ.member = rzJSON(RZ_MEMBER_KEY, null);
+  rzProfilesApply(rzJSON(RZ_PROFILES_KEY, null));
   rzApplyProfileFilter();
   rzShowAuth('loading');
 
